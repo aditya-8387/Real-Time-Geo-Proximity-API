@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Live Geo-Proximity Tracker</title>
+  
+  <!-- Leaflet CSS for Map Styling -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  
+  <style>
+    body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    #map { height: 100vh; width: 100vw; }
+    
+    .info-card {
+      position: absolute;
+      top: 20px;
+      right: 20px;
+      z-index: 1000;
+      background: rgba(255, 255, 255, 0.95);
+      padding: 16px 20px;
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+      min-width: 200px;
+      backdrop-filter: blur(5px);
+    }
+    .info-card h3 { margin: 0 0 6px 0; font-size: 16px; color: #111; }
+    .info-card p { margin: 4px 0; font-size: 14px; color: #555; }
+    .badge { color: #007bff; font-weight: bold; }
+  </style>
+</head>
+<body>
+
+  <div class="info-card">
+    <h3>🚗 Nearby Drivers</h3>
+    <p>Active drivers: <span id="driver-count" class="badge">0</span></p>
+    <p><small style="color: #888;">Updating every 2 seconds...</small></p>
+  </div>
+
+  <div id="map"></div>
+
+  <!-- Leaflet JS Library -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <script>
+    // Search Center Coordinates (Downtown San Francisco)
+    const SEARCH_LAT = 37.7749;
+    const SEARCH_LNG = -122.4194;
+    const RADIUS_KM = 5;
+
+    // 1. Initialize Leaflet Map
+    const map = L.map('map').setView([SEARCH_LAT, SEARCH_LNG], 14);
+
+    // 2. Add OpenStreetMap Tile Layer
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    // 3. Add User Pin Marker
+    L.marker([SEARCH_LAT, SEARCH_LNG])
+      .addTo(map)
+      .bindPopup('📍 <b>Your Location</b><br>Searching 5km radius.')
+      .openPopup();
+
+    // 4. Add Search Radius Visual Circle
+    L.circle([SEARCH_LAT, SEARCH_LNG], {
+      color: '#007bff',
+      fillColor: '#007bff',
+      fillOpacity: 0.12,
+      radius: RADIUS_KM * 1000 // radius in meters
+    }).addTo(map);
+
+    // Track active map markers by driverId
+    const driverMarkers = {};
+
+    // 5. Fetch drivers from Node API and update map
+    async function updateNearbyDrivers() {
+      try {
+        const response = await fetch(`http://localhost:3000/api/nearby?lat=${SEARCH_LAT}&lng=${SEARCH_LNG}&radius=${RADIUS_KM}`);
+        const data = await response.json();
+
+        if (data.success) {
+          document.getElementById('driver-count').innerText = data.count;
+
+          data.drivers.forEach((driver) => {
+            const { driverId, distanceKm, location } = driver;
+            const { lat, lng } = location;
+
+            if (driverMarkers[driverId]) {
+              // Smoothly shift existing marker to new location
+              driverMarkers[driverId].setLatLng([lat, lng]);
+              driverMarkers[driverId].setPopupContent(`<b>${driverId}</b><br>${distanceKm} km away`);
+            } else {
+              // Add new marker for newly detected driver
+              const marker = L.marker([lat, lng])
+                .addTo(map)
+                .bindPopup(`<b>${driverId}</b><br>${distanceKm} km away`);
+
+              driverMarkers[driverId] = marker;
+            }
+          });
+        }
+      } catch (err) {
+        console.error('Error fetching drivers:', err);
+      }
+    }
+
+    // Initial fetch & auto-refresh interval
+    updateNearbyDrivers();
+    setInterval(updateNearbyDrivers, 2000);
+  </script>
+</body>
+</html>
