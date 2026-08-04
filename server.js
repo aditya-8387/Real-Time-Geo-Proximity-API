@@ -21,6 +21,30 @@ redis.on('error', (err) => console.error('❌ Redis Error:', err));
 app.use(express.json());
 app.use(express.static(__dirname));
 
+// A driver who stops sending updates (closed tab, crashed, lost connection)
+// must eventually disappear from the map instead of sitting there forever.
+// Redis GEO sets don't support per-member TTLs, so we track a separate
+// "last seen" timestamp per driver and sweep out anyone who's gone quiet.
+const STALE_MS = 8000; // 4 missed heartbeats at the simulator's 2s interval
+const CLEANUP_INTERVAL_MS = 5000;
+
+async function removeStaleDrivers() {
+  const cutoff = Date.now() - STALE_MS;
+
+  try {
+    const staleDriverIds = await redis.zrangebyscore('driver_heartbeats', 0, cutoff);
+    if (staleDriverIds.length === 0) return;
+
+    await redis.zrem('active_drivers', ...staleDriverIds);
+    await redis.zrem('driver_heartbeats', ...staleDriverIds);
+    console.log(`🧹 Removed ${staleDriverIds.length} stale driver(s): ${staleDriverIds.join(', ')}`);
+  } catch (error) {
+    console.error('Error removing stale drivers:', error);
+  }
+}
+
+setInterval(removeStaleDrivers, CLEANUP_INTERVAL_MS);
+
 // ==========================================
 // 1. WEBSOCKET: Real-Time Location Updates
 // ==========================================
@@ -36,6 +60,7 @@ io.on('connection', (socket) => {
     try {
       // Note: Redis GEOADD takes (Longitude, Latitude) order!
       await redis.geoadd('active_drivers', lng, lat, driverId);
+      await redis.zadd('driver_heartbeats', Date.now(), driverId);
       console.log(`📍 Updated ${driverId} -> Lat: ${lat}, Lng: ${lng}`);
     } catch (error) {
       console.error('Error saving driver location:', error);
