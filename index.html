@@ -43,37 +43,47 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <script>
-    // Search Center Coordinates (Downtown San Francisco)
-    const SEARCH_LAT = 37.7749;
-    const SEARCH_LNG = -122.4194;
+    // Fallback Search Center Coordinates (Downtown San Francisco),
+    // used if the browser can't or won't provide a real location.
+    const FALLBACK_LAT = 37.7749;
+    const FALLBACK_LNG = -122.4194;
     const RADIUS_KM = 5;
 
-    // 1. Initialize Leaflet Map
-    const map = L.map('map').setView([SEARCH_LAT, SEARCH_LNG], 14);
+    // Current search center - updated once we know the user's real location.
+    let SEARCH_LAT = FALLBACK_LAT;
+    let SEARCH_LNG = FALLBACK_LNG;
 
-    // 2. Add OpenStreetMap Tile Layer
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors'
-    }).addTo(map);
+    // Resolve the browser's geolocation, falling back to the SF default
+    // if it's unavailable, denied, or times out.
+    function getUserLocation() {
+      return new Promise((resolve) => {
+        if (!navigator.geolocation) {
+          resolve({ lat: FALLBACK_LAT, lng: FALLBACK_LNG, isFallback: true });
+          return;
+        }
 
-    // 3. Add User Pin Marker
-    L.marker([SEARCH_LAT, SEARCH_LNG])
-      .addTo(map)
-      .bindPopup('📍 <b>Your Location</b><br>Searching 5km radius.')
-      .openPopup();
-
-    // 4. Add Search Radius Visual Circle
-    L.circle([SEARCH_LAT, SEARCH_LNG], {
-      color: '#007bff',
-      fillColor: '#007bff',
-      fillOpacity: 0.12,
-      radius: RADIUS_KM * 1000 // radius in meters
-    }).addTo(map);
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            resolve({
+              lat: position.coords.latitude,
+              lng: position.coords.longitude,
+              isFallback: false
+            });
+          },
+          (err) => {
+            console.warn('Geolocation unavailable, using fallback location:', err.message);
+            resolve({ lat: FALLBACK_LAT, lng: FALLBACK_LNG, isFallback: true });
+          },
+          { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+        );
+      });
+    }
 
     // Track active map markers by driverId
     const driverMarkers = {};
+    let map, userMarker, searchCircle;
 
-    // 5. Fetch drivers from Node API and update map
+    // Fetch drivers from Node API and update map
     async function updateNearbyDrivers() {
       try {
         const response = await fetch(`http://localhost:3000/api/nearby?lat=${SEARCH_LAT}&lng=${SEARCH_LNG}&radius=${RADIUS_KM}`);
@@ -105,9 +115,43 @@
       }
     }
 
-    // Initial fetch & auto-refresh interval
-    updateNearbyDrivers();
-    setInterval(updateNearbyDrivers, 2000);
+    async function init() {
+      const { lat, lng, isFallback } = await getUserLocation();
+      SEARCH_LAT = lat;
+      SEARCH_LNG = lng;
+
+      // 1. Initialize Leaflet Map
+      map = L.map('map').setView([SEARCH_LAT, SEARCH_LNG], 14);
+
+      // 2. Add OpenStreetMap Tile Layer
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors'
+      }).addTo(map);
+
+      // 3. Add User Pin Marker
+      const popupText = isFallback
+        ? '📍 <b>Your Location</b><br>(fallback: Downtown SF)<br>Searching 5km radius.'
+        : '📍 <b>Your Location</b><br>Searching 5km radius.';
+
+      userMarker = L.marker([SEARCH_LAT, SEARCH_LNG])
+        .addTo(map)
+        .bindPopup(popupText)
+        .openPopup();
+
+      // 4. Add Search Radius Visual Circle
+      searchCircle = L.circle([SEARCH_LAT, SEARCH_LNG], {
+        color: '#007bff',
+        fillColor: '#007bff',
+        fillOpacity: 0.12,
+        radius: RADIUS_KM * 1000 // radius in meters
+      }).addTo(map);
+
+      // 5. Initial fetch & auto-refresh interval
+      updateNearbyDrivers();
+      setInterval(updateNearbyDrivers, 2000);
+    }
+
+    init();
   </script>
 </body>
 </html>
