@@ -19,12 +19,7 @@ const redis = new Redis(process.env.REDIS_URL);
 redis.on('connect', () => console.log('⚡ Connected to Upstash Redis successfully!'));
 redis.on('error', (err) => console.error('❌ Redis Error:', err));
 
-// Dedicated pub/sub connections for the Socket.io Redis adapter. A connection
-// in subscriber mode can't run other commands, so these can't be the same
-// client used above for GEO/hash operations. This lets io.emit() fan out to
-// clients connected to *any* server instance, not just this process - the
-// piece that's required to run this server horizontally scaled behind a
-// load balancer.
+// Dedicated pub/sub connections for the Socket.io Redis adapter. 
 const pubClient = redis.duplicate();
 const subClient = redis.duplicate();
 io.adapter(createAdapter(pubClient, subClient));
