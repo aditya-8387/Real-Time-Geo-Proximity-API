@@ -27,6 +27,16 @@
     .info-card h3 { margin: 0 0 6px 0; font-size: 16px; color: #111; }
     .info-card p { margin: 4px 0; font-size: 14px; color: #555; }
     .badge { color: #007bff; font-weight: bold; }
+    .legend { display: flex; gap: 12px; margin: 8px 0; font-size: 13px; color: #555; }
+    .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; }
+    .btn {
+      width: 100%; margin-top: 8px; padding: 8px 12px; border: none; border-radius: 8px;
+      font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    .btn-primary { background: #007bff; color: #fff; }
+    .btn-primary:disabled { background: #99c2ff; cursor: not-allowed; }
+    .btn-secondary { background: #ef4444; color: #fff; }
+    #match-status { min-height: 18px; }
   </style>
 </head>
 <body>
@@ -34,13 +44,23 @@
   <div class="info-card">
     <h3>🚗 Nearby Drivers</h3>
     <p>Active drivers: <span id="driver-count" class="badge">0</span></p>
-    <p><small style="color: #888;">Updating every 2 seconds...</small></p>
+    <div class="legend">
+      <span><span class="legend-dot" style="background:#22c55e;"></span>Available</span>
+      <span><span class="legend-dot" style="background:#ef4444;"></span>Busy</span>
+    </div>
+    <p><small style="color: #888;">Live updates via WebSocket</small></p>
+    <button id="request-ride-btn" class="btn btn-primary">Request Ride</button>
+    <p id="match-status"></p>
+    <button id="complete-trip-btn" class="btn btn-secondary" style="display:none;">Complete Trip</button>
   </div>
 
   <div id="map"></div>
 
   <!-- Leaflet JS Library -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Socket.io client, served directly by our own server -->
+  <script src="/socket.io/socket.io.js"></script>
 
   <script>
     // Fallback Search Center Coordinates (Downtown San Francisco),
@@ -82,32 +102,48 @@
     // Track active map markers by driverId
     const driverMarkers = {};
     let map, userMarker, searchCircle;
+    let matchedDriverId = null;
 
-    // Fetch drivers from Node API and update map
+    function styleForStatus(status) {
+      return status === 'busy'
+        ? { color: '#ef4444', fillColor: '#ef4444' }
+        : { color: '#22c55e', fillColor: '#22c55e' };
+    }
+
+    // Create or move a driver's marker, recoloring it by status.
+    function upsertDriverMarker(driverId, lat, lng, status, extraPopup = '') {
+      const style = styleForStatus(status);
+      const popupText = `<b>${driverId}</b><br>${status}${extraPopup}`;
+
+      if (driverMarkers[driverId]) {
+        driverMarkers[driverId].setLatLng([lat, lng]);
+        driverMarkers[driverId].setStyle(style);
+        driverMarkers[driverId].setPopupContent(popupText);
+      } else {
+        driverMarkers[driverId] = L.circleMarker([lat, lng], {
+          radius: 8,
+          weight: 2,
+          fillOpacity: 0.9,
+          ...style
+        })
+          .addTo(map)
+          .bindPopup(popupText);
+      }
+    }
+
+    // Fetch drivers from Node API and update map (full resync; live moves
+    // and status changes also stream in over the socket below)
     async function updateNearbyDrivers() {
       try {
-        const response = await fetch(`http://localhost:3000/api/nearby?lat=${SEARCH_LAT}&lng=${SEARCH_LNG}&radius=${RADIUS_KM}`);
+        const response = await fetch(`/api/nearby?lat=${SEARCH_LAT}&lng=${SEARCH_LNG}&radius=${RADIUS_KM}`);
         const data = await response.json();
 
         if (data.success) {
           document.getElementById('driver-count').innerText = data.count;
 
           data.drivers.forEach((driver) => {
-            const { driverId, distanceKm, location } = driver;
-            const { lat, lng } = location;
-
-            if (driverMarkers[driverId]) {
-              // Smoothly shift existing marker to new location
-              driverMarkers[driverId].setLatLng([lat, lng]);
-              driverMarkers[driverId].setPopupContent(`<b>${driverId}</b><br>${distanceKm} km away`);
-            } else {
-              // Add new marker for newly detected driver
-              const marker = L.marker([lat, lng])
-                .addTo(map)
-                .bindPopup(`<b>${driverId}</b><br>${distanceKm} km away`);
-
-              driverMarkers[driverId] = marker;
-            }
+            const { driverId, distanceKm, status, location } = driver;
+            upsertDriverMarker(driverId, location.lat, location.lng, status, `<br>${distanceKm} km away`);
           });
         }
       } catch (err) {
@@ -115,10 +151,91 @@
       }
     }
 
+    // Live updates over Socket.io - driver moves, gets matched/released, or
+    // goes stale and drops off the map, without waiting for the next poll.
+    const socket = io();
+
+    socket.on('driver_update', ({ driverId, lat, lng, status }) => {
+      upsertDriverMarker(driverId, lat, lng, status);
+    });
+
+    socket.on('driver_matched', ({ driverId }) => {
+      if (driverMarkers[driverId]) driverMarkers[driverId].setStyle(styleForStatus('busy'));
+    });
+
+    socket.on('driver_released', ({ driverId }) => {
+      if (driverMarkers[driverId]) driverMarkers[driverId].setStyle(styleForStatus('available'));
+    });
+
+    socket.on('driver_removed', ({ driverId }) => {
+      if (driverMarkers[driverId]) {
+        map.removeLayer(driverMarkers[driverId]);
+        delete driverMarkers[driverId];
+      }
+    });
+
+    // "Request Ride" claims the closest available driver via the matching
+    // API; "Complete Trip" releases them back to available.
+    document.getElementById('request-ride-btn').addEventListener('click', async () => {
+      const statusEl = document.getElementById('match-status');
+      const requestBtn = document.getElementById('request-ride-btn');
+      statusEl.innerText = 'Searching...';
+      requestBtn.disabled = true;
+
+      try {
+        const response = await fetch('/api/match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lat: SEARCH_LAT, lng: SEARCH_LNG, radius: RADIUS_KM })
+        });
+        const data = await response.json();
+
+        if (data.success) {
+          matchedDriverId = data.driver.driverId;
+          statusEl.innerText = `Matched with ${data.driver.driverId} (${data.driver.distanceKm} km away)`;
+          document.getElementById('complete-trip-btn').style.display = 'block';
+        } else {
+          statusEl.innerText = data.error || 'No drivers available.';
+          requestBtn.disabled = false;
+        }
+      } catch (err) {
+        statusEl.innerText = 'Error requesting ride.';
+        requestBtn.disabled = false;
+        console.error('Error requesting ride:', err);
+      }
+    });
+
+    document.getElementById('complete-trip-btn').addEventListener('click', async () => {
+      if (!matchedDriverId) return;
+
+      try {
+        await fetch('/api/release', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ driverId: matchedDriverId })
+        });
+        document.getElementById('match-status').innerText = 'Trip complete.';
+        document.getElementById('complete-trip-btn').style.display = 'none';
+        document.getElementById('request-ride-btn').disabled = false;
+        matchedDriverId = null;
+      } catch (err) {
+        console.error('Error releasing driver:', err);
+      }
+    });
+
     async function init() {
       const { lat, lng, isFallback } = await getUserLocation();
       SEARCH_LAT = lat;
       SEARCH_LNG = lng;
+
+      // Share the precise browser-detected location with the server so the
+      // simulator can spawn drivers at the exact same point (fire-and-forget;
+      // not critical to page load).
+      fetch('/api/origin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lat, lng })
+      }).catch((err) => console.warn('Could not report origin:', err));
 
       // 1. Initialize Leaflet Map
       map = L.map('map').setView([SEARCH_LAT, SEARCH_LNG], 14);
