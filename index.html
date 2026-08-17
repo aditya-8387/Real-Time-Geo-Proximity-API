@@ -228,9 +228,7 @@
       SEARCH_LAT = lat;
       SEARCH_LNG = lng;
 
-      // Share the precise browser-detected location with the server so the
-      // simulator can spawn drivers at the exact same point (fire-and-forget;
-      // not critical to page load).
+   
       fetch('/api/origin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

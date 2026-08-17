@@ -6,16 +6,7 @@ const FALLBACK_LAT = 37.7749;
 const FALLBACK_LNG = -122.4194;
 const SERVER_URL = 'http://localhost:3000';
 
-// Figure out where to spawn the fake fleet, in priority order:
-//   1. An explicit env override, if set.
-//   2. The exact location the browser map already detected (reported to the
-//      server via POST /api/origin) - most precise, since it comes from real
-//      GPS/WiFi positioning rather than a guess. Requires having loaded the
-//      map page at least once before starting the simulator.
-//   3. IP geolocation - a fallback guess when no browser has reported in yet.
-//      Only accurate to city-level (sometimes worse on mobile carriers), so
-//      drivers may land a few km from where the map is actually centered.
-//   4. San Francisco, if nothing else is available (e.g. fully offline).
+
 async function resolveBaseLocation() {
   if (process.env.SIM_BASE_LAT && process.env.SIM_BASE_LNG) {
     return {
@@ -53,9 +44,21 @@ async function resolveBaseLocation() {
   return { lat: FALLBACK_LAT, lng: FALLBACK_LNG, label: 'fallback (San Francisco)' };
 }
 
+// Great-circle distance in km, used to tell "the browser reported a
+// meaningfully different location" apart from GPS jitter/rounding noise.
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 async function start() {
-  const { lat: BASE_LAT, lng: BASE_LNG, label } = await resolveBaseLocation();
-  console.log(`📍 Spawning fleet near ${label}: ${BASE_LAT}, ${BASE_LNG}`);
+  let baseLat, baseLng, label;
+  ({ lat: baseLat, lng: baseLng, label } = await resolveBaseLocation());
+  console.log(`📍 Spawning fleet near ${label}: ${baseLat}, ${baseLng}`);
 
   // Connect to your running Node.js backend
   const socket = io(SERVER_URL);
@@ -63,9 +66,32 @@ async function start() {
   // Generate 10 fake drivers near the base location
   const drivers = Array.from({ length: NUM_DRIVERS }, (_, i) => ({
     driverId: `driver_${100 + i}`,
-    lat: BASE_LAT + (Math.random() - 0.5) * 0.02, // slightly randomized start location
-    lng: BASE_LNG + (Math.random() - 0.5) * 0.02,
+    lat: baseLat + (Math.random() - 0.5) * 0.02, // slightly randomized start location
+    lng: baseLng + (Math.random() - 0.5) * 0.02,
   }));
+
+
+  if (!(process.env.SIM_BASE_LAT && process.env.SIM_BASE_LNG)) {
+    setInterval(async () => {
+      try {
+        const response = await fetch(`${SERVER_URL}/api/origin`);
+        if (!response.ok) return;
+        const data = await response.json();
+
+        if (haversineKm(baseLat, baseLng, data.lat, data.lng) > 1) {
+          baseLat = data.lat;
+          baseLng = data.lng;
+          drivers.forEach((driver) => {
+            driver.lat = baseLat + (Math.random() - 0.5) * 0.02;
+            driver.lng = baseLng + (Math.random() - 0.5) * 0.02;
+          });
+          console.log(`📍 Re-centered fleet to match browser location: ${baseLat}, ${baseLng}`);
+        }
+      } catch (error) {
+        // Server unreachable this tick - just try again next time.
+      }
+    }, 10000);
+  }
 
   socket.on('connect', () => {
     console.log('🤖 Driver Simulator connected to server!');
