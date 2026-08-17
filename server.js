@@ -228,9 +228,7 @@ app.post('/api/release', async (req, res) => {
 // ==========================================
 // 5. REST API: Share the Browser's Detected Location
 // ==========================================
-// The frontend already gets a precise location from navigator.geolocation.
-// It reports that here so the simulator can spawn drivers at the exact
-// same point instead of guessing independently via coarser IP geolocation.
+
 app.post('/api/origin', async (req, res) => {
   const { lat, lng } = req.body;
 
